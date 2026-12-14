@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#14243a"><title>Saldo diario</title>
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+:root{color-scheme:light dark;--bg:#eef1f5;--card:#fff;--ink:#14243a;--mut:#56657a;--line:#cbd3de;--ok:#0b6b45;--bad:#b3231b}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1624;--card:#17243a;--ink:#f2f5fa;--mut:#a7b4c8;--line:#33445f;--ok:#0f7a50;--bad:#c2362c}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif;padding:env(safe-area-inset-top) 0 calc(76px + env(safe-area-inset-bottom))}
+main{max-width:520px;margin:auto;padding:12px}section{display:none}section.on{display:block}
+.box{background:var(--card);border-radius:12px;padding:14px;margin-bottom:12px}
+#hero{color:#fff;background:var(--ok);padding:22px 16px}#hero.neg{background:var(--bad)}
+#bal{font-size:52px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;min-height:48px;padding:8px 12px;width:100%}
+label{display:block;color:var(--mut);margin-top:8px}
+#amt{font-size:36px;font-weight:700;text-align:center}
+.row{display:flex;gap:8px;margin-top:8px}.row>*{flex:1;min-width:0}
+button.sel,button.main{background:var(--ink);color:var(--bg);font-weight:700}
+.cats button{padding:4px;font-size:13px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding:6px 6px calc(6px + env(safe-area-inset-bottom));gap:4px}
+nav button{border:0;padding:4px}
+.day h3{display:flex;justify-content:space-between;margin:0;font-size:16px}
+.neg-t{color:#e0483d}.pos-t{color:#17a06a}small{color:var(--mut)}
+.it{display:flex;gap:6px;align-items:center;border-top:1px solid var(--line);padding-top:6px;margin-top:6px}.it span{flex:1;overflow-wrap:anywhere}.it button{width:48px}
+svg{width:100%;height:auto;display:block}
+#msg{position:fixed;left:12px;right:12px;bottom:90px;background:var(--ink);color:var(--bg);border-radius:10px;padding:12px;display:none;text-align:center}
+</style></head><body><main>
+<section id="home" class="on">
+ <div id="hero" class="box"></div>
+ <div id="today" class="box"></div>
+ <div class="box">
+  <input id="amt" inputmode="decimal" placeholder="0.00" aria-label="Monto">
+  <div class="row"><button id="half">Dividir entre 2 (½)</button></div>
+  <div id="prev" aria-live="polite"></div>
+  <label for="date">Fecha (el saldo se calcula hasta este día)</label><input id="date" type="date">
+  <div class="row cats" id="cats"></div>
+  <div class="row"><input id="note" placeholder="Nota (opcional)" maxlength="80"></div>
+  <div class="row"><button id="save" class="main">Guardar gasto</button><button id="cancel" hidden>Cancelar</button></div>
+ </div>
+</section>
+<section id="book">
+ <div class="box">Marcar un rango
+  <div class="row"><input id="from" type="date" aria-label="Desde"><input id="to" type="date" aria-label="Hasta"></div>
+  <div class="row"><button data-range="1">Viaje aparte</button><button data-range="0">Día normal</button></div>
+ </div><div id="days"></div>
+</section>
+<section id="graph"><div class="box">Saldo acumulado por día<div id="chart"></div></div></section>
+<section id="cfg">
+ <div class="box">
+  <label>Monto diario<input id="daily" inputmode="decimal"></label>
+  <label>Moneda<input id="cur" maxlength="5"></label>
+  <label>Fecha de inicio<input id="start" type="date"></label>
+  <label>Fecha de fin<input id="end" type="date"></label>
+  <div class="row"><button id="apply" class="main">Guardar ajustes</button></div>
+  <small id="out"></small>
+ </div>
+ <div class="box">
+  <div class="row"><button id="json">Exportar JSON</button><button id="csv">Exportar CSV</button></div>
+  <label>Importar respaldo JSON (reemplaza los datos)<input id="imp" type="file" accept=".json,application/json"></label>
+  <div class="row"><button id="demo">Cargar ejemplo</button><button id="reset">Borrar todo</button></div>
+ </div>
+</section>
+</main>
+<div id="msg" role="status"></div>
+<nav><button data-tab="home" class="sel">Hoy</button><button data-tab="book">Diario</button><button data-tab="graph">Gráfico</button><button data-tab="cfg">Ajustes</button></nav>
+<script>
+const KEY='saldo-v1',CATS={'Súper':'🛒','Tren/Bus':'🚆','Salida/Comida':'🍽️','Otro':'📦'};
+const $=id=>document.getElementById(id);
+const fresh=()=>({daily:1200,cur:'CHF',start:'2026-12-17',end:'2027-02-20',items:[],away:[]});
+const isDate=s=>typeof s=='string'&&/^\d{4}-\d\d-\d\d$/.test(s)&&!isNaN(Date.parse(s))&&new Date(s).toISOString().slice(0,10)==s;
+const span=(a,b)=>Math.round((Date.parse(b)-Date.parse(a))/864e5);
+const valid=d=>d&&Number.isInteger(d.daily)&&d.daily>0&&typeof d.cur=='string'&&isDate(d.start)&&isDate(d.end)&&d.end>=d.start&&span(d.start,d.end)<1100&&Array.isArray(d.away)&&d.away.every(isDate)&&Array.isArray(d.items)&&d.items.every(i=>i&&isDate(i.date)&&Number.isInteger(i.c)&&i.c>0&&Object.hasOwn(CATS,i.cat)&&typeof i.note=='string'&&Number.isInteger(i.id));
+let S=fresh(),canSave=true,half=false,cat='Súper',editing=null;
+try{const raw=localStorage.getItem(KEY);if(raw){const d=JSON.parse(raw);if(valid(d))S=d;else canSave=false}}catch(e){canSave=false}
+const toast=t=>{$('msg').textContent=t;$('msg').style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>$('msg').style.display='none',3500)};
+const persist=()=>{try{if(!canSave)throw 0;localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('No se pudo guardar en este dispositivo. Exportá un JSON.')}};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const money=c=>(c/100).toFixed(2)+' '+esc(S.cur);
+const signed=c=>(c>0?'+':'')+money(c);
+const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const nice=s=>new Date(s+'T12:00:00Z').toLocaleDateString('es-AR',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
+const parse=v=>{const n=Number(v.trim().replace(',','.'));return Number.isFinite(n)?Math.round(n*100):0};
+function ledger(){
+ const out=[];let acc=0;
+ for(let t=Date.parse(S.start);t<=Date.parse(S.end);t+=864e5){
+  const date=new Date(t).toISOString().slice(0,10),away=S.away.includes(date),items=S.items.filter(i=>i.date==date),spent=items.reduce((a,i)=>a+i.c,0),net=away?0:S.daily-spent;
+  acc+=net;out.push({date,away,items,spent,net,acc});
+ }return out;
+}
+const itemHTML=i=>`<div class="it"><span>${CATS[i.cat]} ${money(i.c)}<br><small>${esc(i.note||i.cat)}</small></span><button data-edit="${i.id}" aria-label="Editar">✏️</button><button data-del="${i.id}" aria-label="Borrar">🗑️</button></div>`;
+function render(){
+ const L=ledger(),sel=$('date').value,upto=L.filter(d=>d.date<=sel),bal=upto.length?upto.at(-1).acc:0,day=L.find(d=>d.date==sel);
+ $('hero').className='box'+(bal<0?' neg':'');
+ $('hero').innerHTML=`Saldo acumulado al ${nice(sel)}<div id="bal">${signed(bal)}</div>`+(bal<0?`En déficit: ${Math.ceil(-bal/S.daily)} día(s) sin gastar para volver a 0`:upto.length?'Vas a favor':`El viaje empieza el ${nice(S.start)}`);
+ $('today').innerHTML=!day?'Este día está fuera del viaje.':day.away?`<b>Viaje aparte:</b> cupo pausado. Anotado: ${money(day.spent)}`:`<b>${sel==today()?'Hoy':nice(sel)}:</b> gastaste ${money(day.spent)}<br>Disponible del cupo del día: <b class="${day.net<0?'neg-t':'pos-t'}">${money(day.net)}</b>`;
+ $('days').innerHTML=L.map(d=>`<div class="box day"><h3><span>${nice(d.date)}</span><span class="${d.acc<0?'neg-t':'pos-t'}">${signed(d.acc)}</span></h3><small>${d.away?'Viaje aparte · Pausado':'Activo +'+money(S.daily)} · Neto del día ${signed(d.net)}</small>${d.items.map(itemHTML).join('')}<div class="row"><button data-away="${d.date}">${d.away?'Volver a día normal':'Marcar viaje aparte'}</button></div></div>`).join('');
+ chart(L);
+ const out=S.items.filter(i=>i.date<S.start||i.date>S.end).length;
+ $('out').textContent=out?`Hay ${out} gasto(s) fuera del rango de fechas: no se computan.`:'';
+}
+function chart(L){
+ const v=L.map(d=>d.acc/100),lo=Math.min(0,...v),hi=Math.max(0,...v),r=hi-lo||1,x=i=>8+i*344/Math.max(1,v.length-1),y=n=>20+(hi-n)*180/r;
+ $('chart').innerHTML=`<svg viewBox="0 0 360 232" role="img" aria-label="Gráfico del saldo" fill="currentColor" font-size="11"><line x1="8" x2="352" y1="${y(0)}" y2="${y(0)}" stroke="currentColor" stroke-dasharray="4" opacity=".5"/><polyline fill="none" stroke="#3b8beb" stroke-width="2.5" points="${v.map((n,i)=>x(i)+','+y(n)).join(' ')}"/><text x="8" y="12">Máx ${hi.toFixed(2)}</text><text x="352" y="12" text-anchor="end">Mín ${lo.toFixed(2)}</text><text x="8" y="228">${nice(S.start)}</text><text x="352" y="228" text-anchor="end">${nice(S.end)}</text></svg>`;
+}
+function preview(){const c=parse($('amt').value);$('prev').textContent=half&&c>0?`Ticket ${(c/100).toFixed(2)} ÷ 2 = se guarda ${(Math.round(c/2)/100).toFixed(2)} ${S.cur}`:''}
+function form(){
+ $('cats').innerHTML=Object.keys(CATS).map(k=>`<button data-cat="${k}" class="${k==cat?'sel':''}">${CATS[k]}<br>${k}</button>`).join('');
+ $('half').className=half?'sel':'';$('half').setAttribute('aria-pressed',half);
+ $('cancel').hidden=editing===null;$('save').textContent=editing===null?'Guardar gasto':'Guardar cambios';preview();
+}
+function clearForm(){editing=null;half=false;$('amt').value=$('note').value='';form()}
+function tab(t){document.querySelectorAll('section').forEach(s=>s.className=s.id==t?'on':'');document.querySelectorAll('[data-tab]').forEach(b=>b.className=b.dataset.tab==t?'sel':'');scrollTo(0,0)}
+function settings(){$('daily').value=(S.daily/100).toFixed(2);$('cur').value=S.cur;$('start').value=S.start;$('end').value=S.end;$('from').value=$('to').value=S.start}
+function setDate(){const t=today();$('date').value=t<S.start?S.start:t>S.end?S.end:t}
+function arm(b,fn){if(b.dataset.armed){delete b.dataset.armed;b.textContent=b.dataset.txt;fn();return}b.dataset.armed=1;b.dataset.txt=b.textContent;b.textContent='Tocá de nuevo';setTimeout(()=>{if(b.dataset.armed){delete b.dataset.armed;b.textContent=b.dataset.txt}},3000)}
+function reload(d){S=d;canSave=true;persist();clearForm();settings();setDate();render()}
+function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.tab)tab(d.tab);
+ if(d.cat){cat=d.cat;form()}
+ if(d.away){S.away=S.away.includes(d.away)?S.away.filter(x=>x!=d.away):[...S.away,d.away];persist();render()}
+ if(d.del)arm(b,()=>{S.items=S.items.filter(i=>i.id!=d.del);if(editing==d.del)clearForm();persist();render()});
+ if(d.edit){const i=S.items.find(i=>i.id==d.edit);editing=i.id;half=false;cat=i.cat;$('amt').value=(i.c/100).toFixed(2);$('note').value=i.note;$('date').value=i.date;form();render();tab('home')}
+ if(d.range){const a=$('from').value,z=$('to').value;if(!a||!z||z<a)return toast('Revisá el rango de fechas.');
+  ledger().filter(x=>x.date>=a&&x.date<=z).forEach(x=>{S.away=S.away.filter(y=>y!=x.date);if(d.range=='1')S.away.push(x.date)});persist();render();toast('Rango actualizado')}
+});
+$('half').onclick=()=>{half=!half;form()};
+$('amt').oninput=preview;
+$('date').onchange=()=>{if(!$('date').value)setDate();render()};
+$('cancel').onclick=()=>{clearForm();setDate();render()};
+$('save').onclick=()=>{
+ let c=parse($('amt').value);if(half)c=Math.round(c/2);const date=$('date').value;
+ if(c<=0)return toast('Ingresá un monto mayor a 0.');
+ if(date<S.start||date>S.end)return toast('La fecha está fuera del viaje.');
+ const item={id:editing??Date.now(),date,c,cat,note:$('note').value.trim()};
+ S.items=editing===null?[...S.items,item]:S.items.map(i=>i.id==editing?item:i);
+ persist();clearForm();render();toast('Gasto guardado: '+(c/100).toFixed(2)+' '+S.cur);
+};
+$('apply').onclick=()=>{const n={...S,daily:parse($('daily').value),cur:$('cur').value.trim()||'CHF',start:$('start').value,end:$('end').value};if(!valid(n))return toast('Revisá el monto y las fechas.');reload(n);toast('Ajustes guardados')};
+$('json').onclick=()=>download(`saldo-${today()}.json`,JSON.stringify(S),'application/json');
+$('csv').onclick=()=>{
+ const q=s=>{s=String(s);if(/^[=+\-@]/.test(s)&&isNaN(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"'};
+ const rows=[['fecha','estado','categoria','nota','monto','neto_dia','saldo_acumulado','moneda']];
+ ledger().forEach(d=>(d.items.length?d.items:[null]).forEach(i=>rows.push([d.date,d.away?'Viaje aparte':'Activo',i?i.cat:'',i?i.note:'',i?(i.c/100).toFixed(2):'0.00',(d.net/100).toFixed(2),(d.acc/100).toFixed(2),S.cur])));
+ download('saldo.csv','\ufeff'+rows.map(r=>r.map(q).join(',')).join('\n'),'text/csv');
+};
+$('imp').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text());if(!valid(d))throw 0;reload(d);toast('Respaldo importado')}catch(x){toast('Ese archivo no es un respaldo válido.')}e.target.value=''};
+$('demo').onclick=e=>arm(e.target,()=>{const d=fresh(),it=(id,date,c,cat,note)=>({id,date,c,cat,note});d.items=[it(1,'2026-12-17',7000,'Súper','Migros semanal'),it(2,'2026-12-20',2600,'Tren/Bus','Tren Berna'),it(3,'2026-12-26',1800,'Salida/Comida','Cena')];d.away=['2026-12-23','2026-12-24'];reload(d);$('date').value='2026-12-27';render()});
+$('reset').onclick=e=>arm(e.target,()=>reload(fresh()));
+settings();setDate();form();render();
+if(!canSave)toast('No pude leer los datos guardados. No se sobrescriben.');
+if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
+</script></body></html>
